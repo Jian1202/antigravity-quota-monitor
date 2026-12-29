@@ -339,13 +339,60 @@ class QuotaMonitorTests(unittest.TestCase):
             self.assertEqual(pre, {})
 
     def test_config_updates(self) -> None:
-        rc = qm.main(["config", "--set", "5h.warn=35", "weekly.hard_stop=4", "hardStopEnabled=false", "cacheTtlSeconds=45"])
+        rc = qm.main(["config", "--set", "5h.warn=35", "weekly.hard_stop=4", "hardStopEnabled=false", "cacheTtlSeconds=45", "resumeBufferSeconds=180"])
         self.assertEqual(rc, 0)
         cfg = qm.load_config()
         self.assertEqual(cfg["thresholds"]["5h"]["warn"], 35.0)
         self.assertEqual(cfg["thresholds"]["weekly"]["hard_stop"], 4.0)
         self.assertFalse(cfg["hardStopEnabled"])
         self.assertEqual(cfg["cacheTtlSeconds"], 45)
+        self.assertEqual(cfg["resumeBufferSeconds"], 180)
+
+    def test_resume_wait_seconds_and_soft_stop_schedule_guidance(self) -> None:
+        cfg = qm.load_config()
+        # Future reset_time (+4h) -> 14400 + 120 = 14520s
+        parsed = qm.parse_usage_payload(make_payload(0.08, 0.50, five_h_reset="2026-12-30T00:00:00Z"), self.now)
+        state = qm.evaluate_quota_state(parsed, cfg, self.now, source="mock")
+        self.assertEqual(state["status"], "SOFT_STOP")
+        self.assertEqual(state["limiting_bucket"]["reset_seconds"], 14400)
+        self.assertEqual(state["limiting_bucket"]["resume_wait_seconds"], 14520)
+        self.assertEqual(state["resume_wait_seconds"], 14520)
+        self.assertIn("resume_wait=14520s", qm.format_human_report(state))
+
+        # Past reset_time -> 0 + 120 = 120s
+        parsed_past = qm.parse_usage_payload(make_payload(0.08, 0.50, five_h_reset="2026-12-29T19:00:00Z"), self.now)
+        state_past = qm.evaluate_quota_state(parsed_past, cfg, self.now, source="mock")
+        self.assertEqual(state_past["limiting_bucket"]["reset_seconds"], 0)
+        self.assertEqual(state_past["resume_wait_seconds"], 120)
+
+        # Disabled bucket -> None
+        parsed_multi = qm.parse_usage_payload(make_multi_group_payload(), self.now)
+        state_3p = qm.evaluate_quota_state(parsed_multi, cfg, self.now, source="mock", model_name="Claude Sonnet 5.5")
+        b_map = {b["window"]: b for b in state_3p["groups"][0]["buckets"]}
+        self.assertIsNone(b_map["5h"]["reset_seconds"])
+        self.assertIsNone(b_map["5h"]["resume_wait_seconds"])
+
+        # Missing reset_time -> None, hook degrades gracefully without DurationSeconds placeholder
+        parsed_none = qm.parse_usage_payload(make_payload(0.08, 0.50, five_h_reset="", weekly_reset=""), self.now)
+        state_none = qm.evaluate_quota_state(parsed_none, cfg, self.now, source="mock")
+        self.assertIsNone(state_none["resume_wait_seconds"])
+        mf_none = self.write_mock(make_payload(0.08, 0.50, five_h_reset="", weekly_reset=""))
+        qm.get_quota_snapshot(cfg, refresh=True, mock_file=mf_none, now=self.now)
+        hook_none = self.run_hook("PreInvocation", {"conversationId": "c-sched-none", "invocationNum": 0}, mock_file=mf_none)
+        msg_none = hook_none["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("SOFT_STOP", msg_none)
+        self.assertNotIn("DurationSeconds=", msg_none)
+
+        # Custom buffer + future reset_time -> hook includes DurationSeconds and schedule guidance
+        qm.main(["config", "--set", "resumeBufferSeconds=180"])
+        future_reset = qm.format_iso(qm.utc_now() + timedelta(seconds=600))
+        mf_sched = self.write_mock(make_payload(0.08, 0.50, five_h_reset=future_reset))
+        qm.get_quota_snapshot(qm.load_config(), refresh=True, mock_file=mf_sched)
+        hook_sched = self.run_hook("PreInvocation", {"conversationId": "c-sched", "invocationNum": 0}, mock_file=mf_sched)
+        msg_sched = hook_sched["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("schedule", msg_sched)
+        self.assertIn("DurationSeconds=", msg_sched)
+        self.assertIn("180s", msg_sched)
 
 
 if __name__ == "__main__":

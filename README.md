@@ -30,6 +30,7 @@ Antigravity has no built-in tool or local JSON quota file for the agent to inspe
 - Pulls live 5-hour and weekly quota via `agy usage --json` (sanitized subprocess env, zero token cost) and records local JSON cache and burn-rate history (`data/cache.json`, `data/history.jsonl`).
 - Auto-matches the active model's quota group, evaluates the stricter of 5-hour vs. weekly limits, and skips `disabled` buckets.
 - Integrates `SessionStart` and `PreInvocation` lifecycle hooks for three-tier stop control: **WARN**, **SOFT_STOP**, and **HARD_STOP** (with `[override-quota]` single-turn bypass).
+- Computes `resume_wait_seconds` (reset countdown + configurable buffer) on `SOFT_STOP` so tasks can pause and auto-resume via Antigravity's native `schedule` tool.
 - Zero third-party dependencies (Python 3.10+ stdlib), cross-platform (Windows / macOS / Linux), and fails open if `agy` is unavailable.
 
 ## How It Works
@@ -48,6 +49,8 @@ flowchart LR
 | `WARN` | `<= 25%` | `<= 20%` | `10` | Debounced reminder to stay concise |
 | `SOFT_STOP` | `<= 10%` | `<= 5%` | `20` | Tells agent to summarize progress and stop |
 | `HARD_STOP` | `<= 3%` | `<= 2%` | `30` | Terminates turn unless prompt includes `[override-quota]` |
+
+> `SOFT_STOP` includes `resume_wait_seconds` (reset countdown + `resumeBufferSeconds`) for Antigravity's native `schedule` tool so tasks can pause and auto-resume after quota resets (enable **Keep computer awake** and **Run in background** in App Settings).
 
 ## Quick Start
 
@@ -96,6 +99,7 @@ python -X utf8 <script> doctor                                          # Diagno
 python -X utf8 <script> config --show                                   # Show config
 python -X utf8 <script> config --set 5h.warn=30 5h.soft_stop=15 5h.hard_stop=5 weekly.warn=25 weekly.soft_stop=10 weekly.hard_stop=3
 python -X utf8 <script> config --set hardStopEnabled=false              # Downgrade HARD_STOP to soft
+python -X utf8 <script> config --set resumeBufferSeconds=120            # Buffer seconds added to reset countdown
 python -X utf8 scripts/quota_monitor.py check --mock-file examples/mock_usage.json  # Offline demo
 ```
 

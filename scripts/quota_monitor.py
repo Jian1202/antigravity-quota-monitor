@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import re
 import shutil
@@ -50,6 +51,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": True,
     "cacheTtlSeconds": 180,
     "commandTimeoutSeconds": 20,
+    "resumeBufferSeconds": 120,
     "modelGroupFilter": "auto",
     "agyBin": "",
     "injectOnSessionStart": True,
@@ -121,6 +123,14 @@ def parse_iso(value: str | None) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def compute_reset_seconds(reset_time: str | None, now: datetime | None = None) -> int | None:
+    dt = parse_iso(reset_time)
+    if dt is None:
+        return None
+    ref = now or utc_now()
+    return max(0, int(math.ceil((dt - ref).total_seconds())))
 
 
 def format_countdown(reset_time: str | None, now: datetime | None = None) -> str:
@@ -227,6 +237,12 @@ def set_config_key(cfg: dict[str, Any], key: str, raw_value: str) -> tuple[bool,
     if key in ("cacheTtlSeconds", "commandTimeoutSeconds"):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             return False, f"{key} must be a positive integer"
+        cfg[key] = value
+        return True, f"{key} = {value}"
+
+    if key == "resumeBufferSeconds":
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return False, f"{key} must be a non-negative integer"
         cfg[key] = value
         return True, f"{key} = {value}"
 
@@ -718,15 +734,22 @@ def evaluate_quota_state(
             "filter": "",
             "groups": [],
             "limiting_bucket": None,
+            "resume_wait_seconds": None,
         }
 
+    buf = int(cfg.get("resumeBufferSeconds", 120))
     groups = copy.deepcopy(parsed["groups"])
     for g in groups:
         for b in g["buckets"]:
             if b.get("disabled"):
                 b["reset_in"] = "disabled"
+                b["reset_seconds"] = None
+                b["resume_wait_seconds"] = None
             else:
                 b["reset_in"] = format_countdown(b.get("reset_time"), now)
+                rs = compute_reset_seconds(b.get("reset_time"), now)
+                b["reset_seconds"] = rs
+                b["resume_wait_seconds"] = (rs + buf) if rs is not None else None
 
     matched_groups, filter_desc = filter_groups(groups, cfg, group_filter=group_filter, model_name=model_name)
     if not matched_groups:
@@ -740,6 +763,7 @@ def evaluate_quota_state(
             "filter": filter_desc,
             "groups": groups,
             "limiting_bucket": None,
+            "resume_wait_seconds": None,
         }
 
     burn_rates = compute_burn_rates(matched_groups, cfg, now)
@@ -770,6 +794,8 @@ def evaluate_quota_state(
                     "remaining_percent": b["remaining_percent"],
                     "reset_time": b.get("reset_time"),
                     "reset_in": b.get("reset_in"),
+                    "reset_seconds": b.get("reset_seconds"),
+                    "resume_wait_seconds": b.get("resume_wait_seconds"),
                     "status": b["status"],
                     "severity": sev,
                     "burn_rate_pct_per_hour": b.get("burn_rate_pct_per_hour"),
@@ -787,6 +813,7 @@ def evaluate_quota_state(
         "filter": filter_desc,
         "groups": matched_groups,
         "limiting_bucket": limiting,
+        "resume_wait_seconds": limiting.get("resume_wait_seconds") if limiting else None,
     }
 
 
@@ -909,8 +936,10 @@ def format_human_report(state: dict[str, Any]) -> str:
             )
     lim = state.get("limiting_bucket")
     if lim:
+        wait_sec = lim.get("resume_wait_seconds")
+        wait_str = f", resume_wait={wait_sec}s" if wait_sec is not None else ""
         lines.append(
-            f"Limiting bucket: {lim['group']} / {lim['window']} ({lim['remaining_percent']:.2f}%, {lim['status']})"
+            f"Limiting bucket: {lim['group']} / {lim['window']} ({lim['remaining_percent']:.2f}%, {lim['status']}){wait_str}"
         )
     return "\n".join(lines)
 
@@ -1072,10 +1101,21 @@ def handle_hook(event: str, mock_file: str | None = None) -> int:
                 all_hook_state[conv_id] = conv_state
                 save_hook_state(all_hook_state)
                 label = "SOFT_STOP" if severity == SEVERITY_SOFT_STOP else "HARD_STOP(soft)"
-                msg = (
-                    f"[Quota Monitor | {label}] {summary}. "
-                    "立即停止开启新任务，总结当前进度与剩余额度并向用户汇报后停止执行。"
-                )
+                wait_sec = state.get("resume_wait_seconds")
+                buf = int(cfg.get("resumeBufferSeconds", 120))
+                if wait_sec is not None:
+                    msg = (
+                        f"[Quota Monitor | {label}] {summary}. "
+                        f"立即停止开启新任务，总结当前进度并向用户汇报后停止；"
+                        f"若用户要求额度恢复后自动续跑，请先保存进度再调用 schedule 工具"
+                        f"（DurationSeconds={wait_sec}，含 {buf}s 缓冲），"
+                        f"唤醒后先执行 check --refresh 确认恢复再继续。"
+                    )
+                else:
+                    msg = (
+                        f"[Quota Monitor | {label}] {summary}. "
+                        "立即停止开启新任务，总结当前进度与剩余额度并向用户汇报后停止执行。"
+                    )
                 emit_hook_json({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
                 return 0
             emit_hook_json({})

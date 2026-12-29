@@ -30,6 +30,7 @@ Antigravity 默认没有供智能体直接读取的内置工具或本地 JSON �
 - 通过官方 `agy usage --json` 拉取 5 小时与周限额（自动剥离冲突环境变量、零 token 消耗），并记录本地缓存与消耗速率历史（`data/cache.json`、`data/history.jsonl`）。
 - 按当前模型自动匹配对应额度分组，同时取 5 小时与周限额中更严格的一方，并跳过 `disabled` 桶。
 - 集成 `SessionStart` 与 `PreInvocation` Hook，提供三档自动控制：**WARN**（预警提醒）、**SOFT_STOP**（软停止）和 **HARD_STOP**（硬停止，消息含 `[override-quota]` 可单次放行）。
+- 在 `SOFT_STOP` 时计算 `resume_wait_seconds`（重置倒计时 + 可配置缓冲秒数），配合原生 `schedule` 工具实现恢复后自动续跑。
 - 零第三方依赖（Python 3.10+ 标准库），支持 Windows / macOS / Linux，未安装 `agy` 时自动 fail-open 放行。
 
 ## 工作原理
@@ -48,6 +49,8 @@ flowchart LR
 | `WARN` | `<= 25%` | `<= 20%` | `10` | 防抖提醒智能体精简操作 |
 | `SOFT_STOP` | `<= 10%` | `<= 5%` | `20` | 要求智能体总结进度并立即停止 |
 | `HARD_STOP` | `<= 3%` | `<= 2%` | `30` | 直接终止本轮，含 `[override-quota]` 可单次放行 |
+
+> `SOFT_STOP` 会输出 `resume_wait_seconds`（重置倒计时 + `resumeBufferSeconds`），配合 Antigravity 原生 `schedule` 工具即可在额度恢复后自动续跑（需开启 App Settings 中的 **Keep computer awake** 与 **Run in background**）。
 
 ## 快速启动
 
@@ -96,6 +99,7 @@ python -X utf8 <script> doctor                                          # 诊断
 python -X utf8 <script> config --show                                   # 查看配置
 python -X utf8 <script> config --set 5h.warn=30 5h.soft_stop=15 5h.hard_stop=5 weekly.warn=25 weekly.soft_stop=10 weekly.hard_stop=3
 python -X utf8 <script> config --set hardStopEnabled=false              # 将硬停止降级为软停止
+python -X utf8 <script> config --set resumeBufferSeconds=120            # 恢复等待缓冲秒数
 python -X utf8 scripts/quota_monitor.py check --mock-file examples/mock_usage.json  # 离线示例体验
 ```
 
