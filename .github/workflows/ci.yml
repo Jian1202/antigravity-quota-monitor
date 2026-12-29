@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests
+        run: python -X utf8 -m unittest discover -s tests -v
+
+      - name: Smoke test mock CLI (all groups)
+        shell: bash
+        run: |
+          set +e
+          python -X utf8 scripts/quota_monitor.py check --mock-file examples/mock_usage.json
+          rc=$?
+          set -e
+          echo "all-groups exit code: $rc"
+          test "$rc" -eq 30
+
+      - name: Smoke test mock CLI (auto model matching)
+        run: python -X utf8 scripts/quota_monitor.py check --mock-file examples/mock_usage.json --model "Gemini Neon (High)"

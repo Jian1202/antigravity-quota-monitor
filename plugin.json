@@ -1,0 +1,18 @@
+{
+  "name": "quota-monitor",
+  "displayName": "Quota Monitor",
+  "description": "Monitors Antigravity's own 5-hour and weekly quota limits via the official agy CLI, tracks local burn rate, and enforces automatic soft-stop and hard-stop guardrails through lifecycle hooks.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Jian1202",
+    "url": "https://github.com/Jian1202"
+  },
+  "homepage": "https://github.com/Jian1202/antigravity-quota-monitor",
+  "repository": "https://github.com/Jian1202/antigravity-quota-monitor",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check my remaining 5-hour and weekly quota and burn rate",
+    "Run quota-monitor doctor to diagnose agy CLI connectivity",
+    "Update quota-monitor soft-stop and hard-stop thresholds"
+  ]
+}

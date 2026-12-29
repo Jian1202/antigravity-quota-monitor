@@ -1,0 +1,18 @@
+{
+  "quota-monitor": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python -X utf8 ./scripts/quota_monitor.py hook --event SessionStart",
+        "timeout": 25
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -X utf8 ./scripts/quota_monitor.py hook --event PreInvocation",
+        "timeout": 25
+      }
+    ]
+  }
+}
